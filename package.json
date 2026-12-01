@@ -1,0 +1,22 @@
+{
+  "name": "tfsnw-live-map",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "network": "node scripts/build-network.mjs",
+    "build": "node scripts/build-network.mjs && vite build",
+    "dev": "vite",
+    "preview": "wrangler pages dev dist --compatibility-date=2026-11-01",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "maplibre-gl": "^6.20.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "gtfs-realtime-bindings": "^2.2.0",
+    "vite": "^8.4.0",
+    "wrangler": "^4.169.1"
+  }
+}

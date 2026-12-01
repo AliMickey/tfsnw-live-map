@@ -1,0 +1,5 @@
+node_modules/
+dist/
+public/data/network.json
+.dev.vars
+.wrangler/

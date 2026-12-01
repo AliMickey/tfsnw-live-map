@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Live 3D map of Sydney Trains and NSW TrainLink services, built on Transport for NSW open data." />
+    <title>Sydney Trains Live</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='6' y='3' width='20' height='22' rx='5' fill='%23F99D1C'/><rect x='9' y='7' width='14' height='7' rx='1.5' fill='%2318212b'/><circle cx='11' cy='19' r='2' fill='%2318212b'/><circle cx='21' cy='19' r='2' fill='%2318212b'/><path d='M9 29l3-4h8l3 4' stroke='%23F99D1C' stroke-width='2' fill='none'/></svg>" />
+  </head>
+  <body>
+    <div id="map"></div>
+
+    <aside class="panel" id="panel">
+      <header class="panel-head">
+        <h1>Sydney Trains Live</h1>
+        <button class="icon-btn" id="collapse" aria-label="Collapse panel" aria-expanded="true">–</button>
+      </header>
+      <div class="panel-body" id="panel-body">
+        <p class="stats"><span id="count">–</span> trains · <span id="updated">connecting…</span></p>
+        <p class="note">Positions are animated about 30 s behind the live feed so trains can glide between GPS updates.</p>
+        <fieldset class="toggles">
+          <label><input type="checkbox" id="opt-nonrevenue" /> Empty &amp; out-of-service trains</label>
+          <label><input type="checkbox" id="opt-other" /> Non-timetabled (freight, locos)</label>
+          <label><input type="checkbox" id="opt-occupancy" /> Colour carriages by occupancy</label>
+          <label><input type="checkbox" id="opt-buildings" /> 3D buildings</label>
+        </fieldset>
+        <div class="legend" id="legend"></div>
+        <p class="error" id="error" hidden></p>
+      </div>
+    </aside>
+
+    <section class="card" id="card" hidden>
+      <button class="icon-btn close" id="card-close" aria-label="Close">×</button>
+      <div class="card-line"><span class="chip" id="card-chip"></span><span id="card-linename"></span></div>
+      <h2 id="card-title"></h2>
+      <dl class="card-facts">
+        <dt>Train</dt><dd id="card-set"></dd>
+        <dt>Run</dt><dd id="card-run"></dd>
+        <dt>GPS fix</dt><dd id="card-age"></dd>
+      </dl>
+      <div class="occupancy" id="card-occupancy"></div>
+      <button class="follow" id="card-follow">Follow this train</button>
+    </section>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
