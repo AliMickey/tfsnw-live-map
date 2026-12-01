@@ -123,7 +123,8 @@ function noseSection(spec, half, xEnd) {
   return paint(g, (x, y, z) => {
     const u = (x - start) / nose.length;
     if (z > spec.height - 0.15) return spec.livery.roof;
-    return u > nose.frontFrom ? spec.livery.front : spec.livery.body;
+    if (u > nose.frontFrom) return spec.livery.front;
+    return spec.cabSideLength ? spec.livery.cabSide : spec.livery.body;
   });
 }
 
@@ -161,9 +162,12 @@ export function buildCar(spec, cab) {
   const L = spec.length;
   const front = L / 2;
   const bodyEnd = cab ? front - spec.nose.length : front;
+  const sideStart = cab && spec.cabSideLength ? bodyEnd - spec.cabSideLength : bodyEnd;
+  const shell = (colour) => (x, y, z) => (z > spec.height - 0.15 ? spec.livery.roof : colour);
   const parts = [];
 
-  parts.push(paint(extrude(profileShape(half), -L / 2, bodyEnd), (x, y, z) => (z > spec.height - 0.15 ? spec.livery.roof : spec.livery.body)));
+  parts.push(paint(extrude(profileShape(half), -L / 2, sideStart), shell(spec.livery.body)));
+  if (sideStart < bodyEnd) parts.push(paint(extrude(profileShape(half), sideStart, bodyEnd), shell(spec.livery.cabSide)));
   if (cab) {
     parts.push(noseSection(spec, half, front));
     parts.push(paint(windscreen(spec, front), solid(GLASS)));
@@ -183,7 +187,7 @@ export function buildCar(spec, cab) {
   if (spec.stripe) parts.push(paint(sideStrip(half, spec.stripe[0], spec.stripe[1], -L / 2 + 0.2, bodyEnd, 0.025), solid(spec.livery.stripe)));
 
   const doorHeight = Math.min(2.05, spec.height - spec.doorFloor - 0.35);
-  for (const xc of doorCentres(spec, -L / 2, cab ? bodyEnd - 1.5 : front)) {
+  for (const xc of doorCentres(spec, -L / 2, cab ? sideStart - 1.5 : front)) {
     parts.push(paint(sideStrip(half, spec.doorFloor, spec.doorFloor + doorHeight, xc - spec.doorWidth / 2, xc + spec.doorWidth / 2, 0.04), solid(spec.livery.doors)));
   }
 

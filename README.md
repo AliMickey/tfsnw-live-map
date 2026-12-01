@@ -35,6 +35,7 @@ Tests: `npm test`
 ## Notes
 
 - Positions are shown about 30 seconds behind the live feed so trains can move smoothly between GPS updates.
+- Train models use published car dimensions, door counts and liveries (sources are listed in `src/fleets.js`). Details that aren't published, such as most nose shapes, are generic.
 - Light rail is not included.
 
 ## Data
