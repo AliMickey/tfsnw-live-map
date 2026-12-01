@@ -1,4 +1,5 @@
 import { MercatorCoordinate } from 'maplibre-gl';
+import { fleetFor } from './fleets.js';
 
 // Set type codes from the TfNSW Real Time Train technical document (v3.5).
 export const SET_TYPES = {
@@ -30,7 +31,7 @@ function describeMetro(v, route, network) {
   const carCount = v.cars?.length || 6;
   const headsign = network.tripHeadsigns[v.trip] || route.headsigns?.[v.dir];
   return {
-    run: v.id, runLabel: 'Set', set: null, kind: 'sd', carCount, category: `${carCount} car Metro train`, service: 'revenue',
+    run: v.id, runLabel: 'Set', set: null, kind: 'sd', fleet: fleetFor('metro', 'sd'), carCount, category: `${carCount} car Metro train`, service: 'revenue',
     color: route.color, routeShort: route.short, line: route.name, label: headsign ? `To ${headsign}` : null,
   };
 }
@@ -53,7 +54,7 @@ function describe(v, network) {
   else if (v.route.startsWith('RTTA_')) service = 'nonrevenue';
   return {
     run: trip?.run || v.trip?.replace(/^NonTimetabled\./, '') || v.id,
-    set, kind, carCount, category, service,
+    set, kind, fleet: fleetFor(set, kind), carCount, category, service,
     color: service === 'revenue' && route ? route.color : service === 'nonrevenue' ? '#9AA3AD' : '#C9A227',
     routeShort: route?.short || '',
     line: route?.line || (service === 'other' ? 'Non-timetabled' : 'Not in service'),
