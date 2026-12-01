@@ -44,6 +44,9 @@ const map = new MapLibreMap({
   bearing: -20,
   maxPitch: 75,
   hash: true,
+  rotateSpeed: 0.35,
+  pitchSpeed: -0.3,
+  dragRotate: { around: 'center', movement: 'linear' },
   attributionControl: { compact: true, customAttribution: 'Train data © Transport for NSW' },
 });
 map.addControl(new NavigationControl({ visualizePitch: true }), 'top-right');
@@ -134,17 +137,31 @@ function renderLegend(network) {
     if (!r.short || seen.has(r.short)) continue;
     seen.set(r.short, r);
   }
-  const rank = (r) => (r.short.startsWith('T') ? 0 : r.agency === 'SydneyTrains' ? 1 : 2);
+  const rank = (r) => (r.short.startsWith('T') ? 0 : r.type === 401 ? 1 : r.agency === 'SydneyTrains' ? 2 : 3);
   const items = [...seen.values()].sort(
     (a, b) => rank(a) - rank(b) || a.short.localeCompare(b.short, 'en', { numeric: true }),
   );
   $('legend').replaceChildren(
     ...items.map((r) => {
-      const el = document.createElement('span');
+      const el = document.createElement('button');
+      el.type = 'button';
       el.className = 'chip';
       el.style.background = r.color;
       el.textContent = r.short;
-      el.title = r.line;
+      el.title = `${r.line}: show on map`;
+      el.addEventListener('click', () => {
+        const bounds = network.lineBounds(r.short);
+        if (!bounds) return;
+        const wide = window.innerWidth > 640;
+        map.fitBounds(bounds, {
+          padding: { top: 60, bottom: 60, left: wide ? 340 : 30, right: 70 },
+          bearing: map.getBearing(),
+          pitch: 40,
+          maxZoom: 14,
+          linear: true,
+          duration: 1200,
+        });
+      });
       return el;
     }),
   );
@@ -179,7 +196,12 @@ function start(network) {
     $('card-linename').textContent = t.line;
     $('card-title').textContent = t.label || (t.service === 'other' ? t.id : 'Not in passenger service');
     $('card-set').textContent = t.category;
+    $('card-run-label').textContent = t.runLabel || 'Run';
     $('card-run').textContent = t.run;
+    const hasSpeed = t.gpsSpeed != null;
+    $('card-speed-label').hidden = !hasSpeed;
+    $('card-speed').hidden = !hasSpeed;
+    if (hasSpeed) $('card-speed').textContent = `${Math.round(t.gpsSpeed * 3.6)} km/h`;
     $('card-age').textContent = formatAge(model.serverNow() - t.lastTs);
     const occ = t.occupancy && t.occupancy.some((o) => o >= 0) ? t.occupancy : [];
     $('card-occupancy').replaceChildren(
@@ -208,7 +230,7 @@ function start(network) {
       if (!res.ok || !body?.vehicles) throw new Error(body?.error || `HTTP ${res.status}`);
       model.ingest(body);
       lastPoll = Date.now() / 1000;
-      setError(null);
+      setError(body.errors ? `Some live data is unavailable: ${body.errors.join('; ')}` : null);
     } catch (err) {
       setError(`Live feed unavailable: ${err.message}`);
     }
@@ -230,8 +252,12 @@ function start(network) {
   };
 
   map.on('click', (e) => select(layer.pick(e.point)));
+  let hoverPoint = null;
   map.on('mousemove', (e) => {
-    map.getCanvas().style.cursor = layer.pick(e.point) ? 'pointer' : '';
+    hoverPoint = e.originalEvent.buttons ? null : e.point;
+  });
+  map.on('movestart', () => {
+    map.getCanvas().style.cursor = '';
   });
   map.on('dragstart', () => {
     if (following) {
@@ -254,6 +280,10 @@ function start(network) {
 
   const frame = () => {
     model.update();
+    if (hoverPoint && !map.isMoving()) {
+      map.getCanvas().style.cursor = layer.pick(hoverPoint) ? 'pointer' : '';
+      hoverPoint = null;
+    }
     if (following && settings.selected && !map.isMoving()) {
       const head = layer.headPosition(settings.selected);
       if (head) map.jumpTo({ center: head });

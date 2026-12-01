@@ -1,6 +1,9 @@
 import { decodeFeed, toVehicleList } from '../shared/gtfs-rt.js';
 
-const FEED_URL = 'https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/sydneytrains';
+const FEEDS = [
+  'https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/sydneytrains',
+  'https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/metro',
+];
 const CACHE_SECONDS = 10;
 
 let memo = null;
@@ -24,15 +27,24 @@ export async function vehicles(request, env, ctx) {
   const cached = cache && (await cache.match(cacheKey));
   if (cached) return cached;
 
-  let upstream;
-  try {
-    upstream = await fetch(FEED_URL, { headers: { Authorization: `apikey ${env.TFNSW_API_KEY}` } });
-  } catch (err) {
-    return json({ error: `Upstream request failed: ${err.message}` }, 502);
-  }
-  if (!upstream.ok) return json({ error: `Upstream returned ${upstream.status}` }, 502);
+  const results = await Promise.all(
+    FEEDS.map(async (url) => {
+      try {
+        const res = await fetch(url, { headers: { Authorization: `apikey ${env.TFNSW_API_KEY}` } });
+        if (!res.ok) return { error: `${url.split('/').pop()} returned ${res.status}` };
+        return toVehicleList(decodeFeed(new Uint8Array(await res.arrayBuffer())));
+      } catch (err) {
+        return { error: `${url.split('/').pop()} request failed: ${err.message}` };
+      }
+    }),
+  );
+  const ok = results.filter((r) => !r.error);
+  const errors = results.filter((r) => r.error).map((r) => r.error);
+  if (!ok.length) return json({ error: errors.join('; ') }, 502);
 
-  const body = JSON.stringify(toVehicleList(decodeFeed(new Uint8Array(await upstream.arrayBuffer()))));
+  const merged = { ts: Math.max(...ok.map((r) => r.ts)), vehicles: ok.flatMap((r) => r.vehicles) };
+  if (errors.length) merged.errors = errors;
+  const body = JSON.stringify(merged);
   memo = { body, expires: Date.now() + CACHE_SECONDS * 1000 };
   const response = json(body, 200, CACHE_SECONDS);
   if (cache) ctx.waitUntil(cache.put(cacheKey, response.clone()));

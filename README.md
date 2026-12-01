@@ -1,6 +1,6 @@
 # Sydney Trains Live
 
-Live 3D map of Sydney Trains and NSW TrainLink services, built on Transport for NSW open data.
+Live 3D map of Sydney Trains, NSW TrainLink and Sydney Metro M1 services, built on Transport for NSW open data.
 
 ![Trains around Central and the CBD](docs/screenshot.jpg)
 
@@ -35,7 +35,7 @@ Tests: `npm test`
 ## Notes
 
 - Positions are shown about 30 seconds behind the live feed so trains can move smoothly between GPS updates.
-- Sydney Metro and light rail are not included.
+- Light rail is not included.
 
 ## Data
 

@@ -20,10 +20,10 @@ const feed = rt.FeedMessage.encode({
 }).finish();
 
 const calls = [];
-let upstreamStatus = 200;
+let failing = new Set();
 globalThis.fetch = async (url, init) => {
   calls.push({ url, auth: init.headers.Authorization });
-  return new Response(upstreamStatus === 200 ? feed : 'nope', { status: upstreamStatus });
+  return failing.has(url.split('/').pop()) ? new Response('nope', { status: 503 }) : new Response(feed);
 };
 
 const env = { TFNSW_API_KEY: 'secret' };
@@ -36,11 +36,12 @@ test('requires the API key', async () => {
 });
 
 test('reports upstream failures without caching them', async () => {
-  upstreamStatus = 503;
+  failing = new Set(['sydneytrains', 'metro']);
   const res = await get('/api/vehicles');
   assert.equal(res.status, 502);
   assert.equal(res.headers.get('cache-control'), 'no-store');
-  upstreamStatus = 200;
+  assert.match((await res.json()).error, /sydneytrains returned 503; metro returned 503/);
+  failing = new Set();
 });
 
 test('returns decoded vehicles and reuses them for 10 seconds', async () => {
@@ -50,11 +51,27 @@ test('returns decoded vehicles and reuses them for 10 seconds', async () => {
   assert.match(res.headers.get('cache-control'), /max-age=10/);
   const body = await res.json();
   assert.equal(body.ts, 1700000010);
+  assert.equal(body.vehicles.length, 2);
   assert.equal(body.vehicles[0].route, 'NSN_1a');
-  assert.deepEqual(calls, [{ url: 'https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/sydneytrains', auth: 'apikey secret' }]);
+  assert.equal(body.errors, undefined);
+  assert.deepEqual(calls, [
+    { url: 'https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/sydneytrains', auth: 'apikey secret' },
+    { url: 'https://api.transport.nsw.gov.au/v2/gtfs/vehiclepos/metro', auth: 'apikey secret' },
+  ]);
   const again = await get('/api/vehicles');
   assert.equal((await again.json()).ts, 1700000010);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
+});
+
+test('returns one feed when the other fails', async () => {
+  const { vehicles } = await import('../worker/index.js?partial');
+  failing = new Set(['metro']);
+  const res = await vehicles(new Request('https://example.workers.dev/api/vehicles'), env, ctx);
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.vehicles.length, 1);
+  assert.deepEqual(body.errors, ['metro returned 503']);
+  failing = new Set();
 });
 
 test('other paths are not found', async () => {

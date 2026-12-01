@@ -213,6 +213,7 @@ export function toVehicleList(feed) {
       trip: v.trip?.tripId || null,
       route: v.trip?.routeId || null,
       rel: v.trip?.scheduleRelationship ?? 0,
+      dir: v.trip?.directionId ?? null,
       lat: Math.round(lat * 1e6) / 1e6,
       lon: Math.round(lon * 1e6) / 1e6,
       ts: v.timestamp || feed.header.timestamp || 0,

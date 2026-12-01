@@ -150,6 +150,7 @@ export class Network {
   constructor(data) {
     this.routes = data.routes;
     this.categories = data.categories || {};
+    this.tripHeadsigns = data.tripHeadsigns || {};
     this.stations = data.stations;
     this.generated = data.generated;
     this.shapes = data.shapes.map((deltas, i) => new Shape(i, smooth(decodeDeltas(deltas))));
@@ -172,9 +173,32 @@ export class Network {
     }
   }
 
-  routeShape(routeId) {
+  routeShape(routeId, direction) {
     const r = routeId && this.routes[routeId];
-    return r && r.shape != null ? this.shapes[r.shape] : null;
+    if (!r) return null;
+    const index = r.dirShapes?.[direction] ?? r.shape;
+    return index != null ? this.shapes[index] : null;
+  }
+
+  lineBounds(short) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const r of Object.values(this.routes)) {
+      if (r.short !== short || r.shape == null) continue;
+      const shape = this.shapes[r.shape];
+      for (let i = 0; i < shape.x.length; i++) {
+        minX = Math.min(minX, shape.x[i]);
+        maxX = Math.max(maxX, shape.x[i]);
+        minY = Math.min(minY, shape.y[i]);
+        maxY = Math.max(maxY, shape.y[i]);
+      }
+    }
+    if (minX === Infinity) return null;
+    const sw = new MercatorCoordinate(minX, maxY, 0).toLngLat();
+    const ne = new MercatorCoordinate(maxX, minY, 0).toLngLat();
+    return [[sw.lng, sw.lat], [ne.lng, ne.lat]];
   }
 
   // Nearest track to a point across every shape, using the grid.

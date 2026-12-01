@@ -5,9 +5,14 @@ import { unzipSync, strFromU8 } from 'fflate';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = resolve(ROOT, 'public/data/network.json');
-const GTFS_URL = 'https://api.transport.nsw.gov.au/v1/gtfs/schedule/sydneytrains';
-const WANTED = ['routes.txt', 'shapes.txt', 'stops.txt', 'vehicle_categories.txt'];
+const FEEDS = [
+  { id: 'sydneytrains', url: 'https://api.transport.nsw.gov.au/v1/gtfs/schedule/sydneytrains' },
+  { id: 'metro', url: 'https://api.transport.nsw.gov.au/v2/gtfs/schedule/metro', headsigns: true },
+];
+const WANTED = ['routes.txt', 'shapes.txt', 'stops.txt', 'trips.txt', 'vehicle_categories.txt'];
 const MAX_JUMP_M = 50_000;
+const SIMPLIFY_M = 1;
+const SAME_STATION_M = 600;
 
 export function parseCsv(text) {
   const rows = [];
@@ -55,6 +60,35 @@ export function cleanShape(points) {
   return best.filter((p, i) => i === 0 || p[0] !== best[i - 1][0] || p[1] !== best[i - 1][1]);
 }
 
+// Douglas-Peucker in local metres.
+export function simplify(points, tolerance = SIMPLIFY_M) {
+  if (points.length < 3) return points;
+  const rad = Math.PI / 180;
+  const k = Math.cos(points[0][1] * rad) * 6371008.8 * rad;
+  const xy = points.map(([lon, lat]) => [lon * k, lat * 6371008.8 * rad]);
+  const keep = new Uint8Array(points.length);
+  keep[0] = keep[points.length - 1] = 1;
+  const stack = [[0, points.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const [ax, ay] = xy[a];
+    const dx = xy[b][0] - ax;
+    const dy = xy[b][1] - ay;
+    const len = Math.hypot(dx, dy) || 1;
+    let worst = -1;
+    let worstDist = tolerance;
+    for (let i = a + 1; i < b; i++) {
+      const d = Math.abs((xy[i][0] - ax) * dy - (xy[i][1] - ay) * dx) / len;
+      if (d > worstDist) { worst = i; worstDist = d; }
+    }
+    if (worst !== -1) {
+      keep[worst] = 1;
+      stack.push([a, worst], [worst, b]);
+    }
+  }
+  return points.filter((_, i) => keep[i]);
+}
+
 // Flat delta-encoded integers at 1e-5 degree precision.
 function encode(points) {
   const out = [];
@@ -70,75 +104,128 @@ function encode(points) {
   return out;
 }
 
-export function buildNetwork(files) {
-  const routesCsv = parseCsv(files['routes.txt']);
-  const shapesCsv = parseCsv(files['shapes.txt']);
-  const stopsCsv = parseCsv(files['stops.txt']);
-  const categoriesCsv = files['vehicle_categories.txt'] ? parseCsv(files['vehicle_categories.txt']) : [];
-
-  const raw = new Map();
-  for (const r of shapesCsv) {
-    if (!raw.has(r.shape_id)) raw.set(r.shape_id, []);
-    raw.get(r.shape_id).push([+r.shape_pt_sequence, +r.shape_pt_lon, +r.shape_pt_lat]);
-  }
-
-  const shapes = [];
-  const shapeIndex = new Map();
-  const byGeometry = new Map();
-  for (const [id, pts] of raw) {
-    pts.sort((a, b) => a[0] - b[0]);
-    const cleaned = cleanShape(pts.map((p) => [p[1], p[2]]));
-    if (cleaned.length < 2) continue;
-    const encoded = encode(cleaned);
-    const key = encoded.join(',');
-    if (byGeometry.has(key)) {
-      shapeIndex.set(id, byGeometry.get(key));
-      continue;
-    }
-    byGeometry.set(key, shapes.length);
-    shapeIndex.set(id, shapes.length);
-    shapes.push(encoded);
-  }
-
-  const routes = {};
-  for (const r of routesCsv) {
-    routes[r.route_id] = {
-      short: r.route_short_name,
-      name: r.route_long_name.trim(),
-      line: r.route_desc.trim(),
-      color: `#${(r.route_color || '888888').toUpperCase()}`,
-      agency: r.agency_id,
-      shape: shapeIndex.has(r.route_id) ? shapeIndex.get(r.route_id) : null,
-    };
-  }
-
-  const stations = stopsCsv
-    .filter((s) => s.location_type === '1')
-    .map((s) => [s.stop_name.replace(/ Station$/, ''), +(+s.stop_lon).toFixed(5), +(+s.stop_lat).toFixed(5)]);
-
-  const categories = Object.fromEntries(categoriesCsv.map((c) => [c.vehicle_category_id, c.vehicle_category_name]));
-
-  return { generated: new Date().toISOString(), routes, shapes, stations, categories };
+function mostCommon(counts) {
+  let best = null;
+  for (const [key, n] of counts) if (!best || n > best[1]) best = [key, n];
+  return best?.[0];
 }
 
-async function loadZip() {
-  const localIndex = process.argv.indexOf('--zip');
-  if (localIndex !== -1) return new Uint8Array(await readFile(process.argv[localIndex + 1]));
+export function buildNetwork(feeds) {
+  const network = { generated: new Date().toISOString(), routes: {}, shapes: [], stations: [], categories: {}, tripHeadsigns: {} };
+  const byGeometry = new Map();
+
+  for (const { files, headsigns } of feeds) {
+    const raw = new Map();
+    for (const r of parseCsv(files['shapes.txt'])) {
+      if (!raw.has(r.shape_id)) raw.set(r.shape_id, []);
+      raw.get(r.shape_id).push([+r.shape_pt_sequence, +r.shape_pt_lon, +r.shape_pt_lat]);
+    }
+    const shapeCache = new Map();
+    const shapeIndex = (shapeId) => {
+      if (shapeCache.has(shapeId)) return shapeCache.get(shapeId);
+      let index = null;
+      const pts = raw.get(shapeId);
+      if (pts) {
+        pts.sort((a, b) => a[0] - b[0]);
+        const cleaned = simplify(cleanShape(pts.map((p) => [p[1], p[2]])));
+        if (cleaned.length >= 2) {
+          const encoded = encode(cleaned);
+          const key = encoded.join(',');
+          if (!byGeometry.has(key)) {
+            byGeometry.set(key, network.shapes.length);
+            network.shapes.push(encoded);
+          }
+          index = byGeometry.get(key);
+        }
+      }
+      shapeCache.set(shapeId, index);
+      return index;
+    };
+
+    const usage = new Map();
+    const headsignCounts = new Map();
+    const trips = files['trips.txt'] ? parseCsv(files['trips.txt']) : [];
+    for (const t of trips) {
+      const key = `${t.route_id}|${t.direction_id || '0'}`;
+      if (!usage.has(key)) usage.set(key, new Map());
+      usage.get(key).set(t.shape_id, (usage.get(key).get(t.shape_id) || 0) + 1);
+      if (headsigns) {
+        if (!headsignCounts.has(key)) headsignCounts.set(key, new Map());
+        headsignCounts.get(key).set(t.trip_headsign, (headsignCounts.get(key).get(t.trip_headsign) || 0) + 1);
+      }
+    }
+
+    for (const r of parseCsv(files['routes.txt'])) {
+      const dirShapes = {};
+      const dirHeadsigns = {};
+      for (const dir of ['0', '1']) {
+        const key = `${r.route_id}|${dir}`;
+        const shapeId = usage.has(key) ? mostCommon(usage.get(key)) : null;
+        const index = shapeId != null ? shapeIndex(shapeId) : null;
+        if (index != null) dirShapes[dir] = index;
+        if (headsignCounts.has(key)) dirHeadsigns[dir] = mostCommon(headsignCounts.get(key));
+      }
+      const shapes = [...new Set(Object.values(dirShapes))];
+      const route = {
+        short: r.route_short_name,
+        name: r.route_long_name.trim(),
+        line: r.route_desc.trim(),
+        color: `#${(r.route_color || '888888').toUpperCase()}`,
+        agency: r.agency_id,
+        type: +r.route_type,
+        shape: shapes.length ? shapes[0] : shapeIndex(r.route_id),
+      };
+      if (shapes.length > 1) route.dirShapes = dirShapes;
+      if (Object.keys(dirHeadsigns).length) route.headsigns = dirHeadsigns;
+      network.routes[r.route_id] = route;
+    }
+
+    if (headsigns) {
+      for (const t of trips) {
+        const route = network.routes[t.route_id];
+        if (t.trip_headsign && route?.headsigns?.[t.direction_id || '0'] !== t.trip_headsign) {
+          network.tripHeadsigns[t.trip_id] = t.trip_headsign;
+        }
+      }
+    }
+
+    for (const s of parseCsv(files['stops.txt'])) {
+      if (s.location_type !== '1') continue;
+      const station = [s.stop_name.replace(/ Station$/, ''), +(+s.stop_lon).toFixed(5), +(+s.stop_lat).toFixed(5)];
+      const duplicate = network.stations.some(
+        ([name, lon, lat]) => name === station[0] && distance([lon, lat], [station[1], station[2]]) < SAME_STATION_M,
+      );
+      if (!duplicate) network.stations.push(station);
+    }
+
+    if (files['vehicle_categories.txt']) {
+      for (const c of parseCsv(files['vehicle_categories.txt'])) network.categories[c.vehicle_category_id] = c.vehicle_category_name;
+    }
+  }
+  return network;
+}
+
+async function loadZip(feed) {
+  const flag = process.argv.indexOf(`--${feed.id}`);
+  if (flag !== -1) return new Uint8Array(await readFile(process.argv[flag + 1]));
   const key = process.env.TFNSW_API_KEY;
-  if (!key) throw new Error('TFNSW_API_KEY is not set (or pass --zip path/to/sydneytrains.zip)');
-  const res = await fetch(GTFS_URL, { headers: { Authorization: `apikey ${key}` } });
-  if (!res.ok) throw new Error(`GTFS download failed: ${res.status} ${res.statusText}`);
+  if (!key) throw new Error(`TFNSW_API_KEY is not set (or pass --${feed.id} path/to/bundle.zip)`);
+  const res = await fetch(feed.url, { headers: { Authorization: `apikey ${key}` } });
+  if (!res.ok) throw new Error(`${feed.id} GTFS download failed: ${res.status} ${res.statusText}`);
   return new Uint8Array(await res.arrayBuffer());
 }
 
 async function main() {
-  const zip = await loadZip();
-  const unzipped = unzipSync(zip, { filter: (f) => WANTED.includes(f.name.split('/').pop()) });
-  const files = {};
-  for (const [name, data] of Object.entries(unzipped)) files[name.split('/').pop()] = strFromU8(data);
-  for (const f of WANTED.slice(0, 3)) if (!files[f]) throw new Error(`${f} missing from GTFS bundle`);
+  const feeds = [];
+  for (const feed of FEEDS) {
+    const unzipped = unzipSync(await loadZip(feed), { filter: (f) => WANTED.includes(f.name.split('/').pop()) });
+    const files = {};
+    for (const [name, data] of Object.entries(unzipped)) files[name.split('/').pop()] = strFromU8(data);
+    for (const f of WANTED.slice(0, 3)) if (!files[f]) throw new Error(`${f} missing from ${feed.id} bundle`);
+    feeds.push({ files, headsigns: feed.headsigns });
+  }
 
-  const network = buildNetwork(files);
+  const network = buildNetwork(feeds);
   await mkdir(dirname(OUT), { recursive: true });
   const json = JSON.stringify(network);
   await writeFile(OUT, json);

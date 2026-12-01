@@ -15,7 +15,9 @@ const MAX_EXTRAPOLATE_SECONDS = 30;
 const STALE_SECONDS = 600;
 const OFF_TRACK_METRES = 400;
 const MAX_SPEED = 45;
-const CATCH_UP = 12;
+const ACCEL = 1.2;
+const BRAKE = 3;
+const LOOKAHEAD_SECONDS = 4;
 
 function parseTripId(tripId) {
   if (!tripId || tripId.startsWith('NonTimetabled')) return null;
@@ -24,9 +26,19 @@ function parseTripId(tripId) {
   return { run: parts[0], set: parts[4], cars: parseInt(parts[5], 10) || 0 };
 }
 
+function describeMetro(v, route, network) {
+  const carCount = v.cars?.length || 6;
+  const headsign = network.tripHeadsigns[v.trip] || route.headsigns?.[v.dir];
+  return {
+    run: v.id, runLabel: 'Set', set: null, kind: 'sd', carCount, category: `${carCount} car Metro train`, service: 'revenue',
+    color: route.color, routeShort: route.short, line: route.name, label: headsign ? `To ${headsign}` : null,
+  };
+}
+
 function describe(v, network) {
   const trip = parseTripId(v.trip);
   const route = v.route ? network.routes[v.route] : null;
+  if (route && (route.type === 1 || route.type === 401)) return describeMetro(v, route, network);
   const set = trip?.set || null;
   const idCars = /^\d+(\.\d+)+$/.test(v.id) ? v.id.split('.').length : 0;
   let carCount = v.cars?.length || idCars || trip?.cars || 0;
@@ -45,6 +57,7 @@ function describe(v, network) {
     color: service === 'revenue' && route ? route.color : service === 'nonrevenue' ? '#9AA3AD' : '#C9A227',
     routeShort: route?.short || '',
     line: route?.line || (service === 'other' ? 'Non-timetabled' : 'Not in service'),
+    label: v.label,
   };
 }
 
@@ -75,12 +88,12 @@ export class TrainModel {
       seen.add(key);
       let t = this.trains.get(key);
       if (!t) {
-        t = { key, samples: [], shape: null, dir: 1, display: null, lastTs: 0 };
+        t = { key, samples: [], shape: null, dir: 1, display: null, speed: 0, lastTs: 0 };
         this.trains.set(key, t);
       }
       Object.assign(t, describe(v, this.network), {
-        id: v.id, trip: v.trip, route: v.route, label: v.label, occupancy: v.cars || null,
-        occ: v.occ, lat: v.lat, lon: v.lon, lastTs: v.ts,
+        id: v.id, trip: v.trip, route: v.route, occupancy: v.cars || null,
+        occ: v.occ, lat: v.lat, lon: v.lon, lastTs: v.ts, gpsSpeed: v.speed ?? null,
       });
       if (t.samples.length && t.samples[t.samples.length - 1].t >= v.ts) continue;
       this.addSample(t, v);
@@ -91,7 +104,7 @@ export class TrainModel {
   addSample(t, v) {
     const m = MercatorCoordinate.fromLngLat([v.lon, v.lat]);
     const last = t.samples[t.samples.length - 1];
-    let shape = this.network.routeShape(v.route);
+    let shape = this.network.routeShape(v.route, v.dir);
     let snap = shape ? shape.project(m.x, m.y, last && t.shape === shape ? last.s : null) : null;
     let fixedDirection = !!snap;
     if (!snap || snap.distM > OFF_TRACK_METRES) {
@@ -143,26 +156,27 @@ export class TrainModel {
     return last.s + v * Math.min(time - last.t, MAX_EXTRAPOLATE_SECONDS);
   }
 
-  // Advance each train's displayed distance along its shape, never backwards
-  // and catching up at most CATCH_UP m/s faster than the target is moving.
+  // Each train chases where its target will be a few seconds ahead, with
+  // limited acceleration and braking, and never moves backwards.
   update(nowMs = Date.now()) {
-    const dt = this.lastFrame == null ? 0 : Math.min(1, (nowMs - this.lastFrame) / 1000);
+    const dt = this.lastFrame == null ? 0 : Math.min(0.25, (nowMs - this.lastFrame) / 1000);
     this.lastFrame = nowMs;
     const renderTime = this.serverNow() - LAG_SECONDS;
     for (const t of this.trains.values()) {
       if (!t.shape) continue;
       const target = this.targetAt(t, renderTime);
       if (target == null) continue;
-      if (t.display == null) {
+      const ahead = t.display == null ? 0 : (target - t.display) * t.dir;
+      if (t.display == null || ahead > 2000 || ahead < -1500) {
         t.display = target;
+        t.speed = 0;
         continue;
       }
-      const ahead = (target - t.display) * t.dir;
-      if (ahead > 2000 || ahead < -1500) t.display = target;
-      else if (ahead > 0) {
-        const speed = Math.abs(target - this.targetAt(t, renderTime - 1));
-        t.display += t.dir * Math.min(ahead, Math.min(speed + CATCH_UP, MAX_SPEED) * dt);
-      }
+      const future = (this.targetAt(t, renderTime + LOOKAHEAD_SECONDS) - t.display) * t.dir;
+      const desired = Math.min(MAX_SPEED, Math.max(0, future / LOOKAHEAD_SECONDS));
+      const change = desired - t.speed;
+      t.speed += Math.max(-BRAKE * dt, Math.min(ACCEL * dt, change));
+      t.display += t.dir * t.speed * dt;
     }
   }
 }
