@@ -312,9 +312,17 @@ async function loadZip(feed) {
   if (flag !== -1) return new Uint8Array(await readFile(process.argv[flag + 1]));
   const key = process.env.TFNSW_API_KEY;
   if (!key) throw new Error(`TFNSW_API_KEY is not set (or pass --${feed.id} path/to/bundle.zip)`);
-  const res = await fetch(feed.url, { headers: { Authorization: `apikey ${key}` } });
-  if (!res.ok) throw new Error(`${feed.id} GTFS download failed: ${res.status} ${res.statusText}`);
-  return new Uint8Array(await res.arrayBuffer());
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(feed.url, { headers: { Authorization: `apikey ${key}` } });
+      if (!res.ok) throw new Error(`${feed.id} GTFS download failed: ${res.status} ${res.statusText}`);
+      return new Uint8Array(await res.arrayBuffer());
+    } catch (err) {
+      if (attempt === 3) throw err;
+      console.warn(`${err.message}; retrying`);
+      await new Promise((r) => setTimeout(r, attempt * 5000));
+    }
+  }
 }
 
 async function main() {
