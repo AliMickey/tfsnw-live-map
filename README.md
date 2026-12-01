@@ -36,6 +36,7 @@ Tests: `npm test`
 
 - Positions are shown about 30 seconds behind the live feed so trains can move smoothly between GPS updates.
 - Train models use published car dimensions, door counts and liveries (sources are listed in `src/fleets.js`). Details that aren't published, such as most nose shapes, are generic.
+- Trains pull into their timetabled platform at each stop, and the card shows the next stop and platform. Platform positions come from the timetable; live platform changes aren't shown yet. TfNSW publishes no track-level geometry, so the curves from each line into its platforms are approximations. Where a line bends through a station, or a platform is far from the line, trains stay on the line.
 - Light rail is not included.
 
 ## Data

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MercatorCoordinate } from 'maplibre-gl';
 import { FLEETS } from './fleets.js';
 import { buildCar } from './train-models.js';
+import { offsetAt } from './platforms.js';
 
 const CAR_GAP = 0.8;
 const CAPACITY = 1500;
@@ -121,8 +122,8 @@ export class TrainLayer {
           const length = (cab ? fleet.cab : fleet.mid).length;
           const front = t.display - t.dir * sl * offset;
           const back = front - t.dir * sl * length;
-          const pf = t.shape.pointAt(front);
-          const pb = t.shape.pointAt(back);
+          const pf = t.shape.pointAtOffset(front, offsetAt(t.stops, front));
+          const pb = t.shape.pointAtOffset(back, offsetAt(t.stops, back));
           cars.push([(pf[0] + pb[0]) / 2, (pf[1] + pb[1]) / 2, Math.atan2(-(pf[1] - pb[1]), pf[0] - pb[0]), cab]);
           offset += length + CAR_GAP;
         }

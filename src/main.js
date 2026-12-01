@@ -1,10 +1,11 @@
-import { Map as MapLibreMap, NavigationControl, GeolocateControl, setWorkerUrl } from 'maplibre-gl';
+import { Map as MapLibreMap, NavigationControl, GeolocateControl, MercatorCoordinate, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import { Network } from './network.js';
 import { TrainModel } from './trains.js';
 import { TrainLayer } from './train-layer.js';
+import { Platforms, PLATFORM_ZONE, weight } from './platforms.js';
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 const POLL_MS = 10_000;
@@ -60,6 +61,100 @@ const networkReady = fetch('/data/network.json').then((r) => {
 function setError(message) {
   $('error').hidden = !message;
   $('error').textContent = message || '';
+}
+
+const platformsReady = fetch('/data/platforms.json').then((r) => {
+  if (!r.ok) throw new Error(`platforms.json ${r.status}`);
+  return r.json();
+});
+
+function lngLat([x, y]) {
+  const ll = new MercatorCoordinate(x, y, 0).toLngLat();
+  return [ll.lng, ll.lat];
+}
+
+function shapeColours(network) {
+  const colours = new Map();
+  for (const r of Object.values(network.routes)) {
+    for (const index of [r.shape, ...Object.values(r.dirShapes || {})]) {
+      if (index != null && !colours.has(index)) colours.set(index, r.color);
+    }
+  }
+  return colours;
+}
+
+// Tracks curving from the route line into each scheduled platform, platform
+// outlines and platform numbers.
+function addPlatformLayers(network, platforms) {
+  const { HALF } = PLATFORM_ZONE;
+  const colours = shapeColours(network);
+  const tracks = [];
+  for (const { shape, s, offset, ramp } of platforms.approaches()) {
+    if (Math.abs(offset) < 3) continue;
+    const coords = [];
+    for (let d = -(HALF + ramp); d <= HALF + ramp; d += 15) {
+      coords.push(lngLat(shape.pointAtOffset(s + d, offset * weight(d, ramp))));
+    }
+    tracks.push({ type: 'Feature', properties: { color: colours.get(shape.index) || '#888' }, geometry: { type: 'LineString', coordinates: coords } });
+  }
+
+  const outlines = [];
+  const labels = [];
+  const done = new Set();
+  platforms.patterns.forEach((pattern, index) => {
+    const stops = platforms.cache.get(index) || [];
+    const shape = network.shapes[pattern[0]];
+    for (const stop of stops) {
+      const p = stop.platform;
+      if (done.has(p) || !stop.offset) continue;
+      done.add(p);
+      const coords = [];
+      for (let d = -80; d <= 80; d += 20) coords.push(lngLat(shape.pointAtOffset(stop.s + d, stop.offset)));
+      outlines.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } });
+      labels.push({ type: 'Feature', properties: { label: p.label }, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } });
+    }
+  });
+
+  map.addSource('platform-tracks', { type: 'geojson', data: { type: 'FeatureCollection', features: tracks } });
+  map.addSource('platforms', { type: 'geojson', data: { type: 'FeatureCollection', features: outlines } });
+  map.addSource('platform-labels', { type: 'geojson', data: { type: 'FeatureCollection', features: labels } });
+  map.addLayer({
+    id: 'platform-tracks',
+    type: 'line',
+    source: 'platform-tracks',
+    minzoom: 13,
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: {
+      'line-color': ['get', 'color'],
+      'line-opacity': ['interpolate', ['linear'], ['zoom'], 13, 0, 14, 0.55],
+      'line-width': ['interpolate', ['exponential', 1.6], ['zoom'], 13, 0.8, 16, 2, 19, 4],
+    },
+  }, 'stations');
+  map.addLayer({
+    id: 'platforms',
+    type: 'line',
+    source: 'platforms',
+    minzoom: 15,
+    layout: { 'line-cap': 'butt' },
+    paint: {
+      'line-color': '#58606b',
+      'line-opacity': 0.85,
+      'line-width': ['interpolate', ['exponential', 2], ['zoom'], 15, 1.5, 20, 48],
+    },
+  }, 'platform-tracks');
+  map.addLayer({
+    id: 'platform-labels',
+    type: 'symbol',
+    source: 'platform-labels',
+    minzoom: 16.5,
+    layout: {
+      'text-field': ['get', 'label'],
+      'text-font': ['Noto Sans Regular'],
+      'text-size': 12,
+      'text-allow-overlap': false,
+    },
+    paint: { 'text-color': '#ffffff', 'text-halo-color': '#2a2f37', 'text-halo-width': 2 },
+  });
 }
 
 function addBaseLayers(network) {
@@ -180,6 +275,16 @@ function start(network) {
   addBaseLayers(network);
   map.addLayer(layer);
   renderLegend(network);
+  platformsReady
+    .then((data) => {
+      const platforms = new Platforms(data, network, (lon, lat) => {
+        const m = MercatorCoordinate.fromLngLat([lon, lat]);
+        return [m.x, m.y];
+      });
+      model.setPlatforms(platforms);
+      addPlatformLayers(network, platforms);
+    })
+    .catch((err) => console.warn('Platforms unavailable:', err.message));
 
   const visibleCount = () => [...model.trains.values()].filter((t) => layer.isVisible(t) && (t.shape || t.free)).length;
 
@@ -203,6 +308,13 @@ function start(network) {
     $('card-speed').hidden = !hasSpeed;
     if (hasSpeed) $('card-speed').textContent = `${Math.round(t.gpsSpeed * 3.6)} km/h`;
     $('card-age').textContent = formatAge(model.serverNow() - t.lastTs);
+    const stop = t.stops && t.display != null ? model.platforms.nextStop(t.stops, t.display, t.dir) : null;
+    $('card-stop-label').hidden = !stop;
+    $('card-stop').hidden = !stop;
+    if (stop) {
+      $('card-stop-label').textContent = stop.at ? 'At' : 'Next stop';
+      $('card-stop').textContent = `${stop.platform.station}, platform ${stop.platform.label} (timetabled)`;
+    }
     const occ = t.occupancy && t.occupancy.some((o) => o >= 0) ? t.occupancy : [];
     $('card-occupancy').replaceChildren(
       ...occ.map((o, i) => {

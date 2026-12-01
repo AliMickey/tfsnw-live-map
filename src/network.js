@@ -119,6 +119,45 @@ export class Shape {
     return [x[lo] + (x[hi] - x[lo]) * t, y[lo] + (y[hi] - y[lo]) * t];
   }
 
+  heading(s) {
+    const { x, y, cum } = this;
+    let lo = 0;
+    if (s >= this.length) lo = cum.length - 2;
+    else if (s > 0) {
+      let hi = cum.length - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] <= s) lo = mid;
+        else hi = mid;
+      }
+    }
+    return Math.atan2(y[lo + 1] - y[lo], x[lo + 1] - x[lo]);
+  }
+
+  // Point at distance s, moved offsetM metres sideways; the sign matches the
+  // offsetM returned by project().
+  pointAtOffset(s, offsetM) {
+    const { x, y, cum } = this;
+    const n = cum.length;
+    let lo = 0;
+    if (s >= this.length) lo = n - 2;
+    else if (s > 0) {
+      let hi = n - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] <= s) lo = mid;
+        else hi = mid;
+      }
+    }
+    const [px, py] = this.pointAt(s);
+    if (!offsetM) return [px, py];
+    const dx = x[lo + 1] - x[lo];
+    const dy = y[lo + 1] - y[lo];
+    const len = Math.hypot(dx, dy) || 1;
+    const k = offsetM / this.scale[lo] / len;
+    return [px - dy * k, py + dx * k];
+  }
+
   // Nearest point on the shape. With a hint (previous distance along), prefer
   // candidates at or ahead of it so shapes that pass a place twice resolve.
   project(px, py, hint = null, segments = null) {
@@ -138,7 +177,10 @@ export class Shape {
       const s = cum[i] + (cum[i + 1] - cum[i]) * t;
       let score = distM;
       if (hint != null) score += s >= hint - 150 ? 0.01 * Math.abs(s - hint) : 500 + 0.01 * (hint - s);
-      if (!best || score < best.score) best = { s, distM, score };
+      if (!best || score < best.score) {
+        const side = dx * (py - ay) - dy * (px - ax) >= 0 ? 1 : -1;
+        best = { s, distM, score, offsetM: side * distM };
+      }
     };
     if (segments) for (const i of segments) visit(i);
     else for (let i = 0; i < x.length - 1; i++) visit(i);
@@ -154,6 +196,11 @@ export class Network {
     this.stations = data.stations;
     this.generated = data.generated;
     this.shapes = data.shapes.map((deltas, i) => new Shape(i, smooth(decodeDeltas(deltas))));
+    this.metroShapes = new Set();
+    for (const r of Object.values(this.routes)) {
+      if (r.type !== 1 && r.type !== 401) continue;
+      for (const i of [r.shape, ...Object.values(r.dirShapes || {})]) if (i != null) this.metroShapes.add(i);
+    }
     this.grid = new Map();
     for (const shape of this.shapes) {
       for (let i = 0; i < shape.x.length - 1; i++) {
@@ -201,8 +248,28 @@ export class Network {
     return [[sw.lng, sw.lat], [ne.lng, ne.lat]];
   }
 
+  // Segment indices of one shape in the grid cells around a point.
+  segmentsNear(shapeIndex, px, py) {
+    const gx = Math.floor(px / GRID_CELL);
+    const gy = Math.floor(py / GRID_CELL);
+    const out = new Set();
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const cell = this.grid.get(`${gx + dx},${gy + dy}`);
+        if (!cell) continue;
+        for (let k = 0; k < cell.length; k += 2) if (cell[k] === shapeIndex) out.add(cell[k + 1]);
+      }
+    }
+    return out;
+  }
+
   // Nearest track to a point across every shape, using the grid.
-  nearest(px, py, preferShape = null, hint = null) {
+  isMetro(routeId) {
+    const r = routeId && this.routes[routeId];
+    return !!r && (r.type === 1 || r.type === 401);
+  }
+
+  nearest(px, py, preferShape = null, hint = null, metro = false) {
     const gx = Math.floor(px / GRID_CELL);
     const gy = Math.floor(py / GRID_CELL);
     const bySegment = new Map();
@@ -218,6 +285,7 @@ export class Network {
     }
     let best = null;
     for (const [shapeIndex, segments] of bySegment) {
+      if (this.metroShapes.has(shapeIndex) !== metro) continue;
       const shape = this.shapes[shapeIndex];
       const r = shape.project(px, py, shape === preferShape ? hint : null, segments);
       if (!r) continue;

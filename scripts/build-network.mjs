@@ -2,14 +2,16 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, strFromU8 } from 'fflate';
+import { tripKey } from '../src/platforms.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = resolve(ROOT, 'public/data/network.json');
+const PLATFORMS_OUT = resolve(ROOT, 'public/data/platforms.json');
 const FEEDS = [
   { id: 'sydneytrains', url: 'https://api.transport.nsw.gov.au/v1/gtfs/schedule/sydneytrains' },
   { id: 'metro', url: 'https://api.transport.nsw.gov.au/v2/gtfs/schedule/metro', headsigns: true },
 ];
-const WANTED = ['routes.txt', 'shapes.txt', 'stops.txt', 'trips.txt', 'vehicle_categories.txt'];
+const WANTED = ['routes.txt', 'shapes.txt', 'stops.txt', 'trips.txt', 'stop_times.txt', 'vehicle_categories.txt'];
 const MAX_JUMP_M = 50_000;
 const SIMPLIFY_M = 1;
 const SAME_STATION_M = 600;
@@ -205,6 +207,106 @@ export function buildNetwork(feeds) {
   return network;
 }
 
+function splitLine(line) {
+  const out = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { field += '"'; i++; }
+        else quoted = false;
+      } else field += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { out.push(field); field = ''; }
+    else field += ch;
+  }
+  out.push(field);
+  return out;
+}
+
+function* csvRows(text, columns) {
+  let start = text.indexOf('\n') + 1;
+  const header = splitLine(text.slice(0, start).replace(/^\uFEFF/, '').trim()).map((h) => h.trim());
+  const idx = columns.map((c) => header.indexOf(c));
+  while (start < text.length) {
+    let end = text.indexOf('\n', start);
+    if (end === -1) end = text.length;
+    const line = text.slice(start, text[end - 1] === '\r' ? end - 1 : end);
+    start = end + 1;
+    if (!line) continue;
+    const cells = splitLine(line);
+    yield idx.map((i) => cells[i] ?? '');
+  }
+}
+
+// Front coding: each sorted id is stored as one character giving the length
+// of the prefix shared with the previous id, then the rest.
+export function frontCode(ids) {
+  let prev = '';
+  return ids
+    .sort()
+    .map((id) => {
+      let k = 0;
+      while (k < prev.length && k < id.length && k < 57 && prev[k] === id[k]) k++;
+      prev = id;
+      return String.fromCharCode(65 + k) + id.slice(k);
+    })
+    .join(' ');
+}
+
+// Scheduled platform for every stop of every passenger trip, grouped into
+// distinct (track shape, platform sequence) patterns.
+export function buildPlatforms(feeds, network) {
+  const out = { platforms: [], patterns: [], trips: [] };
+  const platformIndex = new Map();
+  const patternIndex = new Map();
+  const groups = [];
+  const keys = new Set();
+  for (const { files } of feeds) {
+    if (!files['stop_times.txt']) continue;
+    const stops = new Map(parseCsv(files['stops.txt']).map((s) => [s.stop_id, s]));
+    const trips = new Map();
+    for (const t of parseCsv(files['trips.txt'])) {
+      if (t.route_id.startsWith('RTTA_')) continue;
+      const route = network.routes[t.route_id];
+      const shape = route ? (route.dirShapes?.[t.direction_id || '0'] ?? route.shape) : null;
+      if (shape != null) trips.set(t.trip_id, shape);
+    }
+    const sequences = new Map();
+    for (const [tripId, stopId, seq] of csvRows(files['stop_times.txt'], ['trip_id', 'stop_id', 'stop_sequence'])) {
+      if (!trips.has(tripId)) continue;
+      const stop = stops.get(stopId);
+      const parent = stop && stops.get(stop.parent_station);
+      if (!parent) continue;
+      if (!platformIndex.has(stopId)) {
+        const label = stop.platform_code || (stop.stop_name.match(/Platform\s+(\S+)$/) || [])[1] || '';
+        platformIndex.set(stopId, out.platforms.length);
+        out.platforms.push([parent.stop_name.replace(/ Station$/, ''), label, +(+stop.stop_lon).toFixed(6), +(+stop.stop_lat).toFixed(6)]);
+      }
+      if (!sequences.has(tripId)) sequences.set(tripId, []);
+      sequences.get(tripId).push([+seq, platformIndex.get(stopId)]);
+    }
+    for (const [tripId, seq] of sequences) {
+      const key = tripKey(tripId);
+      if (keys.has(key)) continue;
+      keys.add(key);
+      seq.sort((a, b) => a[0] - b[0]);
+      const pattern = [trips.get(tripId), ...seq.map((x) => x[1])];
+      const patternKey = pattern.join(',');
+      if (!patternIndex.has(patternKey)) {
+        patternIndex.set(patternKey, out.patterns.length);
+        out.patterns.push(pattern);
+        groups.push([]);
+      }
+      groups[patternIndex.get(patternKey)].push(key);
+    }
+  }
+  out.trips = groups.map(frontCode);
+  return out;
+}
+
 async function loadZip(feed) {
   const flag = process.argv.indexOf(`--${feed.id}`);
   if (flag !== -1) return new Uint8Array(await readFile(process.argv[flag + 1]));
@@ -232,6 +334,14 @@ async function main() {
   console.log(
     `network.json: ${Object.keys(network.routes).length} routes, ${network.shapes.length} shapes, ` +
       `${network.stations.length} stations, ${(json.length / 1024).toFixed(0)} KiB`,
+  );
+
+  const platforms = buildPlatforms(feeds, network);
+  const platformsJson = JSON.stringify(platforms);
+  await writeFile(PLATFORMS_OUT, platformsJson);
+  console.log(
+    `platforms.json: ${platforms.platforms.length} platforms, ${platforms.patterns.length} stopping patterns, ` +
+      `${(platformsJson.length / 1024).toFixed(0)} KiB`,
   );
 }
 

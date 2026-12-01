@@ -70,6 +70,12 @@ export class TrainModel {
     this.offsets = [];
     this.feedTs = 0;
     this.lastFrame = null;
+    this.platforms = null;
+  }
+
+  setPlatforms(platforms) {
+    this.platforms = platforms;
+    for (const t of this.trains.values()) t.stops = platforms.stopsFor(t.trip, t.shape);
   }
 
   serverNow() {
@@ -109,7 +115,7 @@ export class TrainModel {
     let snap = shape ? shape.project(m.x, m.y, last && t.shape === shape ? last.s : null) : null;
     let fixedDirection = !!snap;
     if (!snap || snap.distM > OFF_TRACK_METRES) {
-      const near = this.network.nearest(m.x, m.y, t.shape, last ? last.s : null);
+      const near = this.network.nearest(m.x, m.y, t.shape, last ? last.s : null, this.network.isMetro(v.route));
       fixedDirection = false;
       if (!near || near.distM > OFF_TRACK_METRES) {
         t.shape = null;
@@ -128,6 +134,7 @@ export class TrainModel {
       t.display = null;
       t.dir = 1;
     }
+    t.stops = this.platforms?.stopsFor(v.trip, shape) ?? null;
     t.fixedDirection = fixedDirection;
     if (last && t.samples.length) {
       const moved = snap.s - last.s;
