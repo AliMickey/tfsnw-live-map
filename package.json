@@ -6,7 +6,7 @@
     "network": "node scripts/build-network.mjs",
     "build": "node scripts/build-network.mjs && vite build",
     "dev": "vite",
-    "preview": "wrangler pages dev dist --compatibility-date=2026-11-01",
+    "preview": "wrangler dev",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
@@ -15,6 +15,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@types/node": "^22.20.7",
     "gtfs-realtime-bindings": "^2.2.0",
     "vite": "^8.4.0",
     "wrangler": "^4.169.1"
