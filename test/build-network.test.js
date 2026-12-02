@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCsv, cleanShape, simplify, buildNetwork } from '../scripts/build-network.mjs';
+import { parseCsv, cleanShape, simplify, removeSpurs, buildNetwork } from '../scripts/build-network.mjs';
 
 test('parseCsv handles quotes, commas, CRLF and a BOM', () => {
   const rows = parseCsv('﻿"a","b"\r\n"x, y","say ""hi"""\r\n1,2\r\n');
@@ -10,6 +10,39 @@ test('parseCsv handles quotes, commas, CRLF and a BOM', () => {
 test('cleanShape drops a stray far-away point', () => {
   const pts = [[115.877, -31.943], [141.466, -31.96], [141.47, -31.96], [141.48, -31.961]];
   assert.deepEqual(cleanShape(pts), pts.slice(1));
+});
+
+const M = 1 / 111000;
+const line = (n, step = 10) => Array.from({ length: n }, (_, i) => [151 + i * step * M, -33.8]);
+
+test('removeSpurs drops a detour out to a stop and back', () => {
+  const pts = line(10);
+  const spur = [...pts.slice(0, 5), [pts[4][0] + 3 * M, -33.8 + 4 * M], pts[4], ...pts.slice(5)];
+  assert.deepEqual(removeSpurs(spur), pts);
+});
+
+test('removeSpurs drops a spur that leaves at a sharp angle', () => {
+  const pts = line(10);
+  const spur = [...pts.slice(0, 5), [pts[4][0] - 4 * M, -33.8 - 4 * M], pts[4], ...pts.slice(5)];
+  assert.deepEqual(removeSpurs(spur), pts);
+});
+
+test('removeSpurs fixes points listed out of order', () => {
+  const pts = line(12, 50);
+  const swapped = [...pts.slice(0, 5), pts[6], pts[5], ...pts.slice(7)];
+  const fixed = removeSpurs(swapped);
+  for (let i = 1; i < fixed.length; i++) assert.ok(fixed[i][0] > fixed[i - 1][0]);
+});
+
+test('removeSpurs trims hooks at either end and keeps real curves', () => {
+  const pts = line(20);
+  const hooked = [[pts[0][0] + 2 * M, -33.8 - 6 * M], ...pts, [pts[19][0] + 3 * M, -33.8 + 7 * M]];
+  assert.deepEqual(removeSpurs(hooked), pts);
+  const curve = Array.from({ length: 40 }, (_, i) => {
+    const a = (i / 39) * (Math.PI / 2);
+    return [151 + 500 * Math.sin(a) * M, -33.8 + 500 * (1 - Math.cos(a)) * M];
+  });
+  assert.equal(removeSpurs(curve).length, curve.length);
 });
 
 test('simplify removes points on a straight line and keeps corners', () => {

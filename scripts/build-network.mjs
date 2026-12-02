@@ -62,6 +62,78 @@ export function cleanShape(points) {
   return best.filter((p, i) => i === 0 || p[0] !== best[i - 1][0] || p[1] !== best[i - 1][1]);
 }
 
+function turnAt(a, b, c) {
+  const k = Math.cos((b[1] * Math.PI) / 180);
+  const h1 = Math.atan2(b[1] - a[1], (b[0] - a[0]) * k);
+  const h2 = Math.atan2(c[1] - b[1], (c[0] - b[0]) * k);
+  const d = Math.abs(h2 - h1);
+  return d > Math.PI ? 2 * Math.PI - d : d;
+}
+
+// Shapes contain three kinds of fault that make trains jerk or fold back:
+// detours out to a stop and straight back (A, B, stop, B, C), points listed out
+// of order (the line steps back and then forward again), and short stubs at
+// either end doubling back onto the line. Passenger routes never reverse
+// mid-shape, so drop points where the line doubles back.
+export function removeSpurs(points, maxLeg = 60, minReversal = (120 * Math.PI) / 180) {
+  const jog = (30 * Math.PI) / 180;
+  const same = (a, b) => distance(a, b) < 2;
+  const outAndBack = (pts) => {
+    const out = [];
+    for (let i = 0; i < pts.length; i++) {
+      const prev = out[out.length - 1];
+      if (prev && same(prev, pts[i])) continue;
+      if (prev && pts[i + 1] && same(prev, pts[i + 1]) && distance(prev, pts[i]) < maxLeg) {
+        i++;
+        continue;
+      }
+      out.push(pts[i]);
+    }
+    return out;
+  };
+  // Repeatedly drop the sharpest offending point, so an off-line point goes
+  // before its on-line neighbours.
+  const reversals = (pts) => {
+    const out = pts.slice();
+    const bad = (i) => {
+      const t = turnAt(out[i - 1], out[i], out[i + 1]);
+      if (t > minReversal) return t;
+      const leg = Math.min(distance(out[i - 1], out[i]), distance(out[i], out[i + 1]));
+      if ((t > jog && leg < 15) || (t > Math.PI / 4 && leg < 60)) return t;
+      return 0;
+    };
+    for (;;) {
+      let worst = 0;
+      let at = -1;
+      for (let i = 1; i < out.length - 1; i++) {
+        const t = bad(i);
+        if (t > worst) { worst = t; at = i; }
+      }
+      if (at === -1) return out;
+      out.splice(at, 1);
+    }
+  };
+  // Cut a hook at either end: the last sharp turn within maxLeg of the end.
+  const trimStart = (pts) => {
+    let cut = 0;
+    let run = 0;
+    for (let i = 1; i < pts.length - 1; i++) {
+      run += distance(pts[i - 1], pts[i]);
+      if (run > maxLeg) break;
+      if (turnAt(pts[i - 1], pts[i], pts[i + 1]) > jog) cut = i;
+    }
+    return pts.length - cut >= 2 ? pts.slice(cut) : pts;
+  };
+  const stubs = (pts) => trimStart(trimStart(pts).reverse()).reverse();
+  let pts = points;
+  for (let pass = 0; pass < 20; pass++) {
+    const out = reversals(stubs(outAndBack(pts)));
+    if (out.length === pts.length) return out;
+    pts = out;
+  }
+  return pts;
+}
+
 // Douglas-Peucker in local metres.
 export function simplify(points, tolerance = SIMPLIFY_M) {
   if (points.length < 3) return points;
@@ -129,7 +201,7 @@ export function buildNetwork(feeds) {
       const pts = raw.get(shapeId);
       if (pts) {
         pts.sort((a, b) => a[0] - b[0]);
-        const cleaned = simplify(cleanShape(pts.map((p) => [p[1], p[2]])));
+        const cleaned = simplify(removeSpurs(cleanShape(pts.map((p) => [p[1], p[2]]))));
         if (cleaned.length >= 2) {
           const encoded = encode(cleaned);
           const key = encoded.join(',');
